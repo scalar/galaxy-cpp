@@ -1,0 +1,4 @@
+scalar_galaxy provides CMake targets:
+
+  find_package(scalar_galaxy CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE scalar_galaxy::scalar_galaxy)
