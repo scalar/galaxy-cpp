@@ -31,10 +31,16 @@ The full API of this library can be found in [api.md](./api.md).
 
 ## Installation
 
-Add a checkout of the SDK to your CMake project. It needs a C++20 compiler and CMake 3.20 or newer, and finds nlohmann/json 3.11 and libcurl on the system:
+Add the SDK to your CMake project with `FetchContent`. It needs a C++20 compiler and CMake 3.20 or newer, and finds nlohmann/json 3.11 and libcurl on the system:
 
 ```cmake
-add_subdirectory(third_party/scalar_galaxy)
+include(FetchContent)
+FetchContent_Declare(
+  scalar_galaxy
+  GIT_REPOSITORY https://github.com/scalar/galaxy-cpp.git
+  GIT_TAG main
+)
+FetchContent_MakeAvailable(scalar_galaxy)
 
 target_link_libraries(my_app PRIVATE scalar_galaxy::scalar_galaxy)
 ```
@@ -53,6 +59,65 @@ To build and install the SDK on its own, run this from its root. `-DSCALAR_GALAX
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 cmake --install build
+```
+
+Or install it with vcpkg, through the overlay port it ships under `packaging/vcpkg/ports/scalar-galaxy`, listed in your project's `vcpkg.json`:
+
+```json
+{
+  "dependencies": ["scalar-galaxy"]
+}
+```
+
+Point vcpkg at the SDK's ports when you configure. The default `curl` feature builds the libcurl transport; list `{ "name": "scalar-galaxy", "default-features": false }` instead to leave it out:
+
+```sh
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_OVERLAY_PORTS=path/to/sdk/packaging/vcpkg/ports
+```
+
+Then use it through `find_package`:
+
+```cmake
+find_package(scalar_galaxy CONFIG REQUIRED)
+
+target_link_libraries(my_app PRIVATE scalar_galaxy::scalar_galaxy)
+```
+
+Or package it with Conan 2, which adds it to your local Conan cache. Run this from the SDK's root:
+
+```sh
+conan create . -s compiler.cppstd=20 --build=missing
+```
+
+Require it from your project's `conanfile.txt`:
+
+```ini
+[requires]
+scalar_galaxy/[>=0.0.0]
+
+[generators]
+CMakeDeps
+CMakeToolchain
+```
+
+Install it with C++20 in the profile (`-o scalar_galaxy/*:with_curl=False` leaves the libcurl transport out):
+
+```sh
+conan install . -s compiler.cppstd=20 --build=missing --output-folder=build/conan
+```
+
+Configure your project with the toolchain Conan wrote:
+
+```sh
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+```
+
+Then use it through `find_package`, under the same names as the CMake package:
+
+```cmake
+find_package(scalar_galaxy CONFIG REQUIRED)
+
+target_link_libraries(my_app PRIVATE scalar_galaxy::scalar_galaxy)
 ```
 
 <br />
@@ -354,7 +419,7 @@ scalar_galaxy::Galaxy client{{
 - A C++20 compiler: GCC 11, Clang 14, AppleClang 16, MSVC 19.38 (Visual Studio 2022 17.8) or newer.
 - CMake 3.20 or newer.
 - nlohmann/json 3.11 or newer, and libcurl for the default transport.
-- nlohmann/json is part of the SDK's public interface. The public headers include only `<nlohmann/json_fwd.hpp>`, but the models' `to_json` and `from_json`, `Json::get()` and `Json::set()`, and `ApiError::body_as<T>()` name `nlohmann::json`. Link a prebuilt SDK with the same nlohmann/json release, and the same `JSON_DIAGNOSTICS` setting, as it was built with. The nlohmann/json version the SDK pins changes only in a minor release whose notes say so, and removing nlohmann/json from public signatures would be a major release. A build from source (`add_subdirectory` or FetchContent) uses your project's copy of nlohmann/json, or downloads the pinned release with `-DSCALAR_GALAXY_FETCH_DEPS=ON`.
+- nlohmann/json is part of the SDK's public interface. The public headers include only `<nlohmann/json_fwd.hpp>`, but the models' `to_json` and `from_json`, `Json::get()` and `Json::set()`, and `ApiError::body_as<T>()` name `nlohmann::json`. Link a prebuilt SDK with the same nlohmann/json release, and the same `JSON_DIAGNOSTICS` setting, as it was built with. The nlohmann/json version the SDK pins changes only in a minor release whose notes say so, and removing nlohmann/json from public signatures would be a major release. A build from source (`add_subdirectory` or FetchContent) uses your project's copy of nlohmann/json, or downloads the pinned release with `-DSCALAR_GALAXY_FETCH_DEPS=ON`. The vcpkg port uses the nlohmann-json your vcpkg baseline provides, and the Conan recipe requires the pinned release.
 - Compatibility is promised at the source level only: code that builds against one release builds against a later minor release of the same major version (a later patch release, before 1.0). A property the API adds is a new member, a `readOnly` or `writeOnly` one included: requests spread object bodies and take `<Model>Param` types, so neither changes type (see Building requests). Typed `additionalProperties` the API adds beside declared properties is one new member too, `additional_properties`: a spread body keeps its members, and a model keeps its `extra_fields`, when it has them, beside it. Some API changes alter a C++ declaration your code may name without the version number reflecting it. Among them: properties or parameters the API reorders (see Building requests); a name the SDK numbers to keep it apart from one the API adds (`Name2`, `method_2`); a model nothing used until an operation only sends it, which is then no longer declared itself: as a body its members are spread into the params struct, and nested it is its `<Name>Param` request type (a model named `…Param` or `…Params` keeps its name there); a model already named `…Param` or `…Params` that only requests used until a response returns it, whose request type had that same name and becomes `<Name>Param`; and a method the API adds that returns one member of a schema, which renames the type nested there (reaching it through its owning class, `Owner::Member`, keeps compiling). One API change removes a method instead: a file the API adds to a request body anywhere but as a multipart body's own member (a file property of an object inside the body, typed `additionalProperties` of files, or a file in a JSON or form body) leaves that operation out of the SDK, because the SDK has no way to send a file there; the README then lists it with the operations not generated. The promise covers code that includes the header declaring each name it uses, or the umbrella header: transitive includes are not guaranteed, and forward-declaring SDK types is not supported (see Header files). There is no ABI guarantee between any two releases, so rebuild against each release; a shared build carries the full release version as its `VERSION` and `SOVERSION` for that reason.
 
 Powered by Scalar.
