@@ -1,6 +1,6 @@
 {
   "name": "scalar-galaxy",
-  "version-semver": "0.1.0",
+  "version-semver": "0.2.0",
   "description": "C++ library to access the Scalar Galaxy API",
   "homepage": "https://github.com/scalar/galaxy-cpp",
   "license": "Apache-2.0",

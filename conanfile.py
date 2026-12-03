@@ -9,7 +9,7 @@ from conan.tools.files import copy, rmdir
 
 class ScalarGalaxyConan(ConanFile):
     name = "scalar_galaxy"
-    version = "0.1.0"  # x-release-please-version
+    version = "0.2.0"  # x-release-please-version
     description = "C++ library to access the Scalar Galaxy API"
     license = "Apache-2.0"
     url = "https://github.com/scalar/galaxy-cpp"
