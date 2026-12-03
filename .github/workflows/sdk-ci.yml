@@ -1,0 +1,199 @@
+name: C++ SDK CI
+
+# `workflow_dispatch` lets a maintainer run the workflow on a release tag: release-please cuts tags
+# with the default GITHUB_TOKEN, and a push made with that token starts no workflow, so the vcpkg
+# job's release step below runs only when this workflow is dispatched on the `v*` tag (or the tag is
+# pushed by hand).
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege for a verification-only workflow: every job below only reads the checked-out
+# tree, so the run's GITHUB_TOKEN is narrowed to that regardless of the repository's default
+# grants. Declared at the workflow level so a job added later inherits the floor.
+permissions:
+  contents: read
+
+# Every build job builds the SDK with warnings as errors, together with its smoke tests and its
+# examples when it has them (running those needs a server, which this workflow does not have; every
+# build job runs the smoke tests through CTest, where each one skips without it), in
+# Debug and in Release, then installs it and builds and runs `tests/consumer` against the install
+# through `find_package`: a program with none of the SDK's own build flags, so a public header that
+# needs one, or that warns in a consumer, fails here rather than in a user's build.
+jobs:
+  # The oldest compilers the SDK supports on Linux, GCC 11 and Clang 14, are the ones Ubuntu 22.04
+  # ships. The job runs in that release's container rather than on a runner image, so it keeps testing
+  # the floor after hosted images move on. Its nlohmann/json is 3.10, older than the 3.11 the SDK
+  # needs, so the build downloads the release the SDK pins (by hash) through its FetchContent fallback.
+  linux:
+    name: Linux (${{ matrix.compiler }}, ${{ matrix.config }})
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++-11, clang++-14]
+        config: [Debug, Release]
+    steps:
+      - name: Install the toolchain
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates cmake ninja-build g++-11 clang-14 libcurl4-openssl-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DSCALAR_GALAXY_FETCH_DEPS=ON -DSCALAR_GALAXY_WARNINGS_AS_ERRORS=ON -DSCALAR_GALAXY_BUILD_SMOKE_TESTS=ON -DSCALAR_GALAXY_BUILD_EXAMPLES=ON
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Run the smoke tests (each skips without TEST_API_BASE_URL)
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Install
+        run: cmake --install build --prefix "$GITHUB_WORKSPACE/install"
+      - name: Build and run the consumer
+        run: |
+          cmake -S tests/consumer -B build-consumer -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build-consumer
+          ctest --test-dir build-consumer --output-on-failure
+
+  # AppleClang with libc++, the standard library the Linux job does not build against.
+  macos:
+    name: macOS (AppleClang, ${{ matrix.config }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # libcurl comes with macOS; nlohmann/json and Ninja from Homebrew.
+      - name: Install dependencies
+        run: brew install ninja nlohmann-json
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DSCALAR_GALAXY_WARNINGS_AS_ERRORS=ON -DSCALAR_GALAXY_BUILD_SMOKE_TESTS=ON -DSCALAR_GALAXY_BUILD_EXAMPLES=ON
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Run the smoke tests (each skips without TEST_API_BASE_URL)
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Install
+        run: cmake --install build --prefix "$GITHUB_WORKSPACE/install"
+      - name: Build and run the consumer
+        run: |
+          cmake -S tests/consumer -B build-consumer -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build-consumer
+          ctest --test-dir build-consumer --output-on-failure
+
+  # MSVC through the Visual Studio generator, with libcurl and nlohmann/json from vcpkg, and /W4 /WX on
+  # the library and on the consumer. The shared leg builds the SDK as a DLL: every class and function
+  # the consumer reaches must be exported, and the headers' DLL warning macros must keep C4251 and
+  # C4275 out of a consumer's build.
+  windows:
+    name: Windows (MSVC, ${{ matrix.config }}${{ matrix.shared && ', shared' || '' }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Debug, Release]
+        shared: [false]
+        include:
+          - config: Release
+            shared: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: '& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install curl nlohmann-json --triplet x64-windows'
+      # Classic mode, with the packages installed above: the root `vcpkg.json` would otherwise switch
+      # the toolchain to manifest mode, which the vcpkg job covers.
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DVCPKG_MANIFEST_MODE=OFF -DBUILD_SHARED_LIBS=${{ matrix.shared && 'ON' || 'OFF' }} -DSCALAR_GALAXY_WARNINGS_AS_ERRORS=ON -DSCALAR_GALAXY_BUILD_SMOKE_TESTS=ON -DSCALAR_GALAXY_BUILD_EXAMPLES=ON
+      - name: Build
+        run: cmake --build build --config ${{ matrix.config }} --parallel
+      - name: Run the smoke tests (each skips without TEST_API_BASE_URL)
+        run: |
+          $env:PATH = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\debug\bin;$env:PATH"
+          ctest --test-dir build -C ${{ matrix.config }} --output-on-failure --no-tests=error
+      - name: Install
+        run: cmake --install build --config ${{ matrix.config }} --prefix "$env:GITHUB_WORKSPACE\install"
+      # One command per step: PowerShell checks a native command's exit code only at the end of a
+      # step, so a failed configure would otherwise surface as a confusing ctest error.
+      - name: Configure the consumer
+        run: cmake -S tests/consumer -B build-consumer -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE\install"
+      - name: Build the consumer
+        run: cmake --build build-consumer --config ${{ matrix.config }}
+      # Windows finds a DLL on PATH: the SDK's own (a shared build) and vcpkg's libcurl and its
+      # dependencies, under `debug\bin` for a Debug build.
+      - name: Run the consumer
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\install\bin;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\debug\bin;$env:PATH"
+          ctest --test-dir build-consumer -C ${{ matrix.config }} --output-on-failure
+
+  # The Conan recipe: `conan create` builds and packages the SDK from this checkout with the
+  # recipe's defaults (static, with the libcurl transport), taking nlohmann/json and libcurl from
+  # ConanCenter, then `tests/consumer` is built against that package through the config files
+  # CMakeDeps writes, under the same `find_package` name and target the CMake package uses.
+  conan:
+    name: Conan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Conan
+        run: pipx install conan==2.32.0
+      - name: Detect the build profile
+        run: conan profile detect
+      - name: Create the package
+        run: conan create . -s compiler.cppstd=20 -s build_type=Release --build=missing
+      - name: Build and run the consumer
+        run: |
+          version="$(conan inspect . --format=json | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
+          conan install --requires="scalar_galaxy/$version" -s compiler.cppstd=20 -s build_type=Release -g CMakeDeps -g CMakeToolchain --output-folder=build-conan
+          cmake -S tests/consumer -B build-consumer -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/build-conan/conan_toolchain.cmake" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-consumer
+          ctest --test-dir build-consumer --output-on-failure
+
+  # The vcpkg packaging: the SDK built from the root `vcpkg.json` manifest, then the overlay port
+  # under `packaging/vcpkg/ports` installed in manifest mode for `tests/consumer`, which is built
+  # against it. Until a release tag exists the port builds this checkout; run on a `v*` tag
+  # (dispatched there, see `on:`), the step below pins it to the tag's archive by SHA-512 first, so
+  # the port downloads and verifies the release instead, and writes the hash to the job summary.
+  vcpkg:
+    name: vcpkg
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pin the port to the release archive
+        if: startsWith(github.ref, 'refs/tags/v') && !github.event.repository.private
+        run: |
+          set -euo pipefail
+          sha512="$(curl -fsSL "https://github.com/scalar/galaxy-cpp/archive/${GITHUB_REF_NAME}.tar.gz" | sha512sum | cut -d ' ' -f 1)"
+          sed -i 's/^set(SDK_SOURCE_SHA512 "")$/set(SDK_SOURCE_SHA512 "'"$sha512"'")/' packaging/vcpkg/ports/scalar-galaxy/portfile.cmake
+          grep -qF "$sha512" packaging/vcpkg/ports/scalar-galaxy/portfile.cmake
+          echo "Release archive SHA-512 for the port: $sha512" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build from the root manifest
+        run: |
+          cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DCMAKE_BUILD_TYPE=Release -DSCALAR_GALAXY_WARNINGS_AS_ERRORS=ON
+          cmake --build build --parallel
+      - name: Build and run the consumer against the port
+        run: |
+          mkdir -p build-vcpkg
+          echo '{ "dependencies": ["scalar-galaxy"] }' > build-vcpkg/vcpkg.json
+          cmake -S tests/consumer -B build-consumer -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_MANIFEST_DIR="$GITHUB_WORKSPACE/build-vcpkg" -DVCPKG_OVERLAY_PORTS="$GITHUB_WORKSPACE/packaging/vcpkg/ports" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-consumer
+          ctest --test-dir build-consumer --output-on-failure
+
+  format:
+    name: clang-format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Verification only, never auto-fix: the SDK is generated formatted against the committed
+      # `.clang-format`, so a diff here means either hand-edited custom code or a regenerate that
+      # was not committed. `--Werror` turns the dry run's warnings into a non-zero exit. The
+      # clang-format release is the one the generator formats with, fetched from PyPI through
+      # `pipx run`: the runner's own clang-format is an older release that lays some declarations
+      # out differently, and `pipx run` needs no install directory on PATH.
+      - name: clang-format
+        run: find include src -name '*.hpp' -o -name '*.cpp' | xargs pipx run --spec "clang-format==23.1.1" clang-format --dry-run --Werror
