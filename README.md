@@ -61,65 +61,6 @@ cmake --build build
 cmake --install build
 ```
 
-Or install it with vcpkg, through the overlay port it ships under `packaging/vcpkg/ports/scalar-galaxy`, listed in your project's `vcpkg.json`:
-
-```json
-{
-  "dependencies": ["scalar-galaxy"]
-}
-```
-
-Point vcpkg at the SDK's ports when you configure. The default `curl` feature builds the libcurl transport; list `{ "name": "scalar-galaxy", "default-features": false }` instead to leave it out:
-
-```sh
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_OVERLAY_PORTS=path/to/sdk/packaging/vcpkg/ports
-```
-
-Then use it through `find_package`:
-
-```cmake
-find_package(scalar_galaxy CONFIG REQUIRED)
-
-target_link_libraries(my_app PRIVATE scalar_galaxy::scalar_galaxy)
-```
-
-Or package it with Conan 2, which adds it to your local Conan cache. Run this from the SDK's root:
-
-```sh
-conan create . -s compiler.cppstd=20 --build=missing
-```
-
-Require it from your project's `conanfile.txt`:
-
-```ini
-[requires]
-scalar_galaxy/[>=0.0.0]
-
-[generators]
-CMakeDeps
-CMakeToolchain
-```
-
-Install it with C++20 in the profile (`-o scalar_galaxy/*:with_curl=False` leaves the libcurl transport out):
-
-```sh
-conan install . -s compiler.cppstd=20 --build=missing --output-folder=build/conan
-```
-
-Configure your project with the toolchain Conan wrote:
-
-```sh
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-```
-
-Then use it through `find_package`, under the same names as the CMake package:
-
-```cmake
-find_package(scalar_galaxy CONFIG REQUIRED)
-
-target_link_libraries(my_app PRIVATE scalar_galaxy::scalar_galaxy)
-```
-
 <br />
 
 ## Usage
@@ -393,7 +334,7 @@ Generated clients support request timeouts and retry temporary failures such as 
 
 - Set `ClientOptions::log_level`, or the `SCALAR_LOG` environment variable to `error`, `warn`, `info` or `debug`, to log requests: `kError` logs a request that failed for good (its final status, or the error that kept it from being sent or answered; a request the client refuses to send (no base URL, a credential the operation requires and the client lacks, a token provider that throws) is logged too, while a call an operation refuses before handing it to the client (a required value left unset, such as a path option) and a response body that does not decode are reported by their exception only), `kWarn` adds every retry and the wait before it, `kInfo` every attempt's method, URL, status and duration, and `kDebug` every request's and response's headers and body.
 - Messages are written to stderr, one write each, unless `ClientOptions::logger` takes them. A debug message spans several lines (its headers, then its body); every line after the first is indented, and every other control character is written as `\xNN`.
-- The credentials the client sends are never logged, nor when the server echoes them back: the headers and query parameters the API's security schemes send them in, `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and a URL's user info show as `***`. Such a query parameter is hidden by its name, whatever its value, wherever it follows a `?`, `&` or `;` (written, percent-encoded any number of times over, or a JSON-escaped `&`) and as a field of a URL-encoded form body: a token the server minted in a `Location`, and a URL nested percent-encoded in another parameter's value (a redirect's `return_to`), included. A name nothing precedes, as at the start of a header value (`key=...`), is not hidden. Bodies are logged at `kDebug` only, and only JSON, text, XML and URL-encoded form bodies; any other body shows as its size. In a JSON or form body, a field whose name marks it a secret (`password`, `client_secret`, `access_token`, `api_key`, ...) shows as `***`, but every other field is logged as it is, so keep `kDebug` logs out of shared places.
+- The credentials the client sends are never logged, nor when the server echoes them back: the headers and query parameters the API's security schemes send them in, `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and a URL's user info show as `***`. Such a query parameter is hidden by its name, whatever its value, wherever it follows a `?`, `&` or `;` (written, percent-encoded any number of times over, or a JSON-escaped `&`) and as a field of a URL-encoded form body: a token the server minted in a `Location`, and a URL nested percent-encoded in another parameter's value (a redirect's `return_to`), included. A name nothing precedes, as at the start of a header value (`key=...`), is not hidden. Every message, and every error's, also hides the user info of any URL it quotes, written with a scheme or without (`//user:pass@host`), and the value of the usual credential query parameters whatever the API (`token`, `access_token`, `api_key`, `signature`, `X-Amz-Signature`, ...). Bodies are logged at `kDebug` only, and only JSON, text, XML and URL-encoded form bodies; any other body shows as its size. In a JSON or form body, a field whose name marks it a secret (`password`, `client_secret`, `access_token`, `api_key`, ...) shows as `***`, but every other field is logged as it is, so keep `kDebug` logs out of shared places.
 
 ### Custom logger
 
@@ -419,7 +360,7 @@ scalar_galaxy::Galaxy client{{
 - A C++20 compiler: GCC 11, Clang 14, AppleClang 16, MSVC 19.38 (Visual Studio 2022 17.8) or newer.
 - CMake 3.20 or newer.
 - nlohmann/json 3.11 or newer, and libcurl for the default transport.
-- nlohmann/json is part of the SDK's public interface. The public headers include only `<nlohmann/json_fwd.hpp>`, but the models' `to_json` and `from_json`, `Json::get()` and `Json::set()`, and `ApiError::body_as<T>()` name `nlohmann::json`. Link a prebuilt SDK with the same nlohmann/json release, and the same `JSON_DIAGNOSTICS` setting, as it was built with. The nlohmann/json version the SDK pins changes only in a minor release whose notes say so, and removing nlohmann/json from public signatures would be a major release. A build from source (`add_subdirectory` or FetchContent) uses your project's copy of nlohmann/json, or downloads the pinned release with `-DSCALAR_GALAXY_FETCH_DEPS=ON`. The vcpkg port uses the nlohmann-json your vcpkg baseline provides, and the Conan recipe requires the pinned release.
+- nlohmann/json is part of the SDK's public interface. The public headers include only `<nlohmann/json_fwd.hpp>`, but the models' `to_json` and `from_json`, `Json::get()` and `Json::set()`, and `ApiError::body_as<T>()` name `nlohmann::json`. Link a prebuilt SDK with the same nlohmann/json release, and the same `JSON_DIAGNOSTICS` setting, as it was built with. The nlohmann/json version the SDK pins changes only in a minor release whose notes say so, and removing nlohmann/json from public signatures would be a major release. A build from source (`add_subdirectory` or FetchContent) uses your project's copy of nlohmann/json, or downloads the pinned release with `-DSCALAR_GALAXY_FETCH_DEPS=ON`.
 - Compatibility is promised at the source level only: code that builds against one release builds against a later minor release of the same major version (a later patch release, before 1.0). A property the API adds is a new member, a `readOnly` or `writeOnly` one included: requests spread object bodies and take `<Model>Param` types, so neither changes type (see Building requests). Typed `additionalProperties` the API adds beside declared properties is one new member too, `additional_properties`: a spread body keeps its members, and a model keeps its `extra_fields`, when it has them, beside it. Some API changes alter a C++ declaration your code may name without the version number reflecting it. Among them: properties or parameters the API reorders (see Building requests); a name the SDK numbers to keep it apart from one the API adds (`Name2`, `method_2`); a model nothing used until an operation only sends it, which is then no longer declared itself: as a body its members are spread into the params struct, and nested it is its `<Name>Param` request type (a model named `…Param` or `…Params` keeps its name there); a model already named `…Param` or `…Params` that only requests used until a response returns it, whose request type had that same name and becomes `<Name>Param`; and a method the API adds that returns one member of a schema, which renames the type nested there (reaching it through its owning class, `Owner::Member`, keeps compiling). One API change removes a method instead: a file the API adds to a request body anywhere but as a multipart body's own member (a file property of an object inside the body, typed `additionalProperties` of files, or a file in a JSON or form body) leaves that operation out of the SDK, because the SDK has no way to send a file there; the README then lists it with the operations not generated. The promise covers code that includes the header declaring each name it uses, or the umbrella header: transitive includes are not guaranteed, and forward-declaring SDK types is not supported (see Header files). There is no ABI guarantee between any two releases, so rebuild against each release; a shared build carries the full release version as its `VERSION` and `SOVERSION` for that reason.
 
 Powered by Scalar.

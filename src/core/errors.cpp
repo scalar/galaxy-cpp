@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "detail/printed_url.hpp"
+
 namespace scalar_galaxy {
 
 namespace {
@@ -202,7 +204,10 @@ std::string error_message(std::string lead, const std::string &body) {
   } else if (cut_json) {
     quoted = std::string_view();
   }
-  std::string line = printable_line(quoted, kMessageBodyLimit);
+  // The server's text can echo a URL with its user info or a credential in its query (a redirect
+  // target, a presigned link), so it is masked by the printed-URL rule before it is cut to length:
+  // cutting first could leave a password whose closing `@` fell past the limit.
+  std::string line = printable_line(redact_printed_text(quoted), kMessageBodyLimit);
   if (line.find_first_not_of(' ') != std::string::npos) {
     lead += ": ";
     lead += line;
