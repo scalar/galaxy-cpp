@@ -1,9 +1,8 @@
 name: C++ SDK CI
 
-# `workflow_dispatch` lets a maintainer run the workflow on a release tag: release-please cuts tags
-# with the default GITHUB_TOKEN, and a push made with that token starts no workflow, so the vcpkg
-# job's release step below runs only when this workflow is dispatched on the `v*` tag (or the tag is
-# pushed by hand).
+# The Scalar platform cuts each `v*` tag with the Scalar app, whose tag push starts this workflow at
+# the tag, which runs the vcpkg job's release step (when the SDK ships vcpkg packaging).
+# `workflow_dispatch` lets a maintainer run it on a tag again, or on one that predates that.
 on:
   push:
   pull_request:
@@ -104,10 +103,14 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Classic mode, run outside the checkout: vcpkg looks for a `vcpkg.json` from its working
+      # directory up, and finding the root manifest (shipped with vcpkg packaging) it would switch to
+      # manifest mode, which refuses package arguments.
       - name: Install dependencies
+        working-directory: ${{ runner.temp }}
         run: '& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install curl nlohmann-json --triplet x64-windows'
-      # Classic mode, with the packages installed above: the root `vcpkg.json` would otherwise switch
-      # the toolchain to manifest mode, which the vcpkg job covers.
+      # Classic mode for the toolchain too, with the packages installed above: a root `vcpkg.json`
+      # (shipped with vcpkg packaging, whose own job covers manifest mode) would otherwise switch it.
       - name: Configure
         run: cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DVCPKG_MANIFEST_MODE=OFF -DBUILD_SHARED_LIBS=${{ matrix.shared && 'ON' || 'OFF' }} -DSCALAR_GALAXY_WARNINGS_AS_ERRORS=ON -DSCALAR_GALAXY_BUILD_SMOKE_TESTS=ON -DSCALAR_GALAXY_BUILD_EXAMPLES=ON
       - name: Build
@@ -119,9 +122,12 @@ jobs:
       - name: Install
         run: cmake --install build --config ${{ matrix.config }} --prefix "$env:GITHUB_WORKSPACE\install"
       # One command per step: PowerShell checks a native command's exit code only at the end of a
-      # step, so a failed configure would otherwise surface as a confusing ctest error.
+      # step, so a failed configure would otherwise surface as a confusing ctest error. The consumer
+      # generates only the configuration the SDK was installed in: the install holds that one, and
+      # vcpkg's toolchain maps MinSizeRel and RelWithDebInfo to Release alone, so a Debug install
+      # would leave those configurations of the imported target with no location to generate.
       - name: Configure the consumer
-        run: cmake -S tests/consumer -B build-consumer -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE\install"
+        run: cmake -S tests/consumer -B build-consumer -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DCMAKE_PREFIX_PATH="$env:GITHUB_WORKSPACE\install" -DCMAKE_CONFIGURATION_TYPES=${{ matrix.config }}
       - name: Build the consumer
         run: cmake --build build-consumer --config ${{ matrix.config }}
       # Windows finds a DLL on PATH: the SDK's own (a shared build) and vcpkg's libcurl and its
@@ -130,59 +136,6 @@ jobs:
         run: |
           $env:PATH = "$env:GITHUB_WORKSPACE\install\bin;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\debug\bin;$env:PATH"
           ctest --test-dir build-consumer -C ${{ matrix.config }} --output-on-failure
-
-  # The Conan recipe: `conan create` builds and packages the SDK from this checkout with the
-  # recipe's defaults (static, with the libcurl transport), taking nlohmann/json and libcurl from
-  # ConanCenter, then `tests/consumer` is built against that package through the config files
-  # CMakeDeps writes, under the same `find_package` name and target the CMake package uses.
-  conan:
-    name: Conan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Conan
-        run: pipx install conan==2.32.0
-      - name: Detect the build profile
-        run: conan profile detect
-      - name: Create the package
-        run: conan create . -s compiler.cppstd=20 -s build_type=Release --build=missing
-      - name: Build and run the consumer
-        run: |
-          version="$(conan inspect . --format=json | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
-          conan install --requires="scalar_galaxy/$version" -s compiler.cppstd=20 -s build_type=Release -g CMakeDeps -g CMakeToolchain --output-folder=build-conan
-          cmake -S tests/consumer -B build-consumer -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/build-conan/conan_toolchain.cmake" -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-consumer
-          ctest --test-dir build-consumer --output-on-failure
-
-  # The vcpkg packaging: the SDK built from the root `vcpkg.json` manifest, then the overlay port
-  # under `packaging/vcpkg/ports` installed in manifest mode for `tests/consumer`, which is built
-  # against it. Until a release tag exists the port builds this checkout; run on a `v*` tag
-  # (dispatched there, see `on:`), the step below pins it to the tag's archive by SHA-512 first, so
-  # the port downloads and verifies the release instead, and writes the hash to the job summary.
-  vcpkg:
-    name: vcpkg
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Pin the port to the release archive
-        if: startsWith(github.ref, 'refs/tags/v') && !github.event.repository.private
-        run: |
-          set -euo pipefail
-          sha512="$(curl -fsSL "https://github.com/scalar/galaxy-cpp/archive/${GITHUB_REF_NAME}.tar.gz" | sha512sum | cut -d ' ' -f 1)"
-          sed -i 's/^set(SDK_SOURCE_SHA512 "")$/set(SDK_SOURCE_SHA512 "'"$sha512"'")/' packaging/vcpkg/ports/scalar-galaxy/portfile.cmake
-          grep -qF "$sha512" packaging/vcpkg/ports/scalar-galaxy/portfile.cmake
-          echo "Release archive SHA-512 for the port: $sha512" >> "$GITHUB_STEP_SUMMARY"
-      - name: Build from the root manifest
-        run: |
-          cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DCMAKE_BUILD_TYPE=Release -DSCALAR_GALAXY_WARNINGS_AS_ERRORS=ON
-          cmake --build build --parallel
-      - name: Build and run the consumer against the port
-        run: |
-          mkdir -p build-vcpkg
-          echo '{ "dependencies": ["scalar-galaxy"] }' > build-vcpkg/vcpkg.json
-          cmake -S tests/consumer -B build-consumer -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_MANIFEST_DIR="$GITHUB_WORKSPACE/build-vcpkg" -DVCPKG_OVERLAY_PORTS="$GITHUB_WORKSPACE/packaging/vcpkg/ports" -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-consumer
-          ctest --test-dir build-consumer --output-on-failure
 
   format:
     name: clang-format

@@ -4,18 +4,7 @@
       "release-type": "simple",
       "extra-files": [
         "CMakeLists.txt",
-        "include/scalar_galaxy/version.hpp",
-        {
-          "type": "json",
-          "path": "vcpkg.json",
-          "jsonpath": "$.version-semver"
-        },
-        {
-          "type": "json",
-          "path": "packaging/vcpkg/ports/scalar-galaxy/vcpkg.json",
-          "jsonpath": "$.version-semver"
-        },
-        "conanfile.py"
+        "include/scalar_galaxy/version.hpp"
       ]
     }
   },
