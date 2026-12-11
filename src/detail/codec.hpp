@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "detail/base64.hpp"
+#include "detail/printed_url.hpp"
 #include "scalar_galaxy/core/date_time.hpp"
 #include "scalar_galaxy/core/errors.hpp"
 #include "scalar_galaxy/core/extra_fields.hpp"
@@ -56,6 +57,33 @@ inline std::string pointer_join(std::string_view base, std::string_view token) {
   return out;
 }
 
+/// `pointer` as a decode error prints it: each reference token decoded (`~1` is `/`, `~0` is `~`),
+/// masked by the printed-URL rule and encoded again. A member name the server chose can be a URL
+/// with user info, and encoded its `//` reads `~1~1`, which no printed-URL run starts at.
+inline std::string printable_pointer(std::string_view pointer) {
+  if (pointer.empty()) {
+    return "/";
+  }
+  std::string out;
+  // A pointer starts with `/`, so the first token begins after it.
+  for (std::size_t at = 1; at <= pointer.size();) {
+    const auto slash = pointer.find('/', at);
+    const auto end = slash == std::string_view::npos ? pointer.size() : slash;
+    std::string token;
+    for (std::size_t i = at; i < end; ++i) {
+      if (pointer[i] == '~' && i + 1 < end && (pointer[i + 1] == '0' || pointer[i + 1] == '1')) {
+        token.push_back(pointer[i + 1] == '0' ? '~' : '/');
+        ++i;
+      } else {
+        token.push_back(pointer[i]);
+      }
+    }
+    out += pointer_join("", redact_printed_text(token));
+    at = end + 1;
+  }
+  return out;
+}
+
 /// `base` extended by an array index.
 inline std::string pointer_join(std::string_view base, std::size_t index) {
   return pointer_join(base, std::to_string(index));
@@ -67,7 +95,8 @@ inline const char *found_type(const nlohmann::json &value) { return value.type_n
 /// Throws the DecodeError for a value of the wrong shape, naming where it is and what was expected.
 [[noreturn]] inline void fail(std::string_view pointer, std::string_view expected, const nlohmann::json &found) {
   std::string message = "failed to decode the response: at ";
-  message += pointer.empty() ? std::string_view("/") : pointer;
+  // The pointer spells the server's member names, a map key that is a credentialed URL included.
+  message += printable_pointer(pointer);
   message += ": expected ";
   message += expected;
   message += ", found ";
@@ -78,7 +107,8 @@ inline const char *found_type(const nlohmann::json &value) { return value.type_n
 /// Throws the DecodeError for a string whose text is not what was expected (`expected` names it).
 [[noreturn]] inline void fail_text(std::string_view pointer, std::string_view expected) {
   std::string message = "failed to decode the response: at ";
-  message += pointer.empty() ? std::string_view("/") : pointer;
+  // The pointer spells the server's member names, a map key that is a credentialed URL included.
+  message += printable_pointer(pointer);
   message += ": expected ";
   message += expected;
   message += ", found a string that is not one";

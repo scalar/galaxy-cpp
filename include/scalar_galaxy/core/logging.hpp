@@ -25,7 +25,10 @@ namespace scalar_galaxy {
 /// of times over, or a JSON-escaped `&`) and as a field of a URL-encoded form body: a token the server
 /// minted in a `Location`, and a URL a server nests percent-encoded in another parameter's value (a
 /// redirect's `return_to`), included. A name nothing precedes, as at the start of a header value
-/// (`key=...`), is not hidden. A request or response body is logged at `kDebug` only, and only when its
+/// (`key=...`), is not hidden. Every message, and every error's, also hides the user info of any URL
+/// it quotes, written with a scheme or without (`//user:pass@host`), and the value of the usual
+/// credential query parameters whatever the API (`token`, `access_token`, `api_key`, `signature`,
+/// `X-Amz-Signature`, ...). A request or response body is logged at `kDebug` only, and only when its
 /// `Content-Type` is JSON, text, XML or a URL-encoded form; any other body is logged as its size. In a
 /// JSON or form body, a field whose name marks it a secret (`password`, `client_secret`,
 /// `access_token`, `api_key`, ...) is logged as `***`, but every other field as it is: a `kDebug` log

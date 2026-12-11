@@ -31,10 +31,16 @@ The full API of this library can be found in [api.md](./api.md).
 
 ## Installation
 
-Add a checkout of the SDK to your CMake project. It needs a C++20 compiler and CMake 3.20 or newer, and finds nlohmann/json 3.11 and libcurl on the system:
+Add the SDK to your CMake project with `FetchContent`. It needs a C++20 compiler and CMake 3.20 or newer, and finds nlohmann/json 3.11 and libcurl on the system:
 
 ```cmake
-add_subdirectory(third_party/scalar_galaxy)
+include(FetchContent)
+FetchContent_Declare(
+  scalar_galaxy
+  GIT_REPOSITORY https://github.com/scalar/galaxy-cpp.git
+  GIT_TAG main
+)
+FetchContent_MakeAvailable(scalar_galaxy)
 
 target_link_libraries(my_app PRIVATE scalar_galaxy::scalar_galaxy)
 ```
@@ -328,7 +334,7 @@ Generated clients support request timeouts and retry temporary failures such as 
 
 - Set `ClientOptions::log_level`, or the `SCALAR_LOG` environment variable to `error`, `warn`, `info` or `debug`, to log requests: `kError` logs a request that failed for good (its final status, or the error that kept it from being sent or answered; a request the client refuses to send (no base URL, a credential the operation requires and the client lacks, a token provider that throws) is logged too, while a call an operation refuses before handing it to the client (a required value left unset, such as a path option) and a response body that does not decode are reported by their exception only), `kWarn` adds every retry and the wait before it, `kInfo` every attempt's method, URL, status and duration, and `kDebug` every request's and response's headers and body.
 - Messages are written to stderr, one write each, unless `ClientOptions::logger` takes them. A debug message spans several lines (its headers, then its body); every line after the first is indented, and every other control character is written as `\xNN`.
-- The credentials the client sends are never logged, nor when the server echoes them back: the headers and query parameters the API's security schemes send them in, `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and a URL's user info show as `***`. Such a query parameter is hidden by its name, whatever its value, wherever it follows a `?`, `&` or `;` (written, percent-encoded any number of times over, or a JSON-escaped `&`) and as a field of a URL-encoded form body: a token the server minted in a `Location`, and a URL nested percent-encoded in another parameter's value (a redirect's `return_to`), included. A name nothing precedes, as at the start of a header value (`key=...`), is not hidden. Bodies are logged at `kDebug` only, and only JSON, text, XML and URL-encoded form bodies; any other body shows as its size. In a JSON or form body, a field whose name marks it a secret (`password`, `client_secret`, `access_token`, `api_key`, ...) shows as `***`, but every other field is logged as it is, so keep `kDebug` logs out of shared places.
+- The credentials the client sends are never logged, nor when the server echoes them back: the headers and query parameters the API's security schemes send them in, `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and a URL's user info show as `***`. Such a query parameter is hidden by its name, whatever its value, wherever it follows a `?`, `&` or `;` (written, percent-encoded any number of times over, or a JSON-escaped `&`) and as a field of a URL-encoded form body: a token the server minted in a `Location`, and a URL nested percent-encoded in another parameter's value (a redirect's `return_to`), included. A name nothing precedes, as at the start of a header value (`key=...`), is not hidden. Every message, and every error's, also hides the user info of any URL it quotes, written with a scheme or without (`//user:pass@host`), and the value of the usual credential query parameters whatever the API (`token`, `access_token`, `api_key`, `signature`, `X-Amz-Signature`, ...). Bodies are logged at `kDebug` only, and only JSON, text, XML and URL-encoded form bodies; any other body shows as its size. In a JSON or form body, a field whose name marks it a secret (`password`, `client_secret`, `access_token`, `api_key`, ...) shows as `***`, but every other field is logged as it is, so keep `kDebug` logs out of shared places.
 
 ### Custom logger
 

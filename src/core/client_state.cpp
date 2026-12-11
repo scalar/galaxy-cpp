@@ -17,6 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "detail/printed_url.hpp"
 #include "scalar_galaxy/core/errors.hpp"
 
 namespace scalar_galaxy::detail {
@@ -609,8 +610,8 @@ void append_query(std::string &url, const QueryParams &params) {
   }
 }
 
-/// What a log line shows in place of a credential.
-constexpr std::string_view kRedacted = "***";
+/// What a log line shows in place of a credential: the printed-URL rule's one mask.
+constexpr std::string_view kRedacted = kPrintedUrlMask;
 
 /// Whether two header names are the same name, which header names are whatever their case.
 bool same_header(std::string_view a, std::string_view b) { return lower(a) == lower(b); }
@@ -758,11 +759,19 @@ std::size_t query_separator_length(std::string_view text, std::size_t at) {
 }
 
 /// Whether `c` ends a query value quoted in free text: the `&` before the next parameter, the `#` of
-/// a fragment, whitespace, or a delimiter no valid URL carries unencoded (`<`, `>`, `"`), so a `Link`
-/// header's `<url>` or a quoted URL keeps its closing character. `'` does not end one, since a query
-/// value can hold it as written.
+/// a fragment, whitespace, or a delimiter no valid URL carries unencoded (`<`, `>`, `"`, a backtick),
+/// so a `Link` header's `<url>`, a quoted URL or a Markdown code span keeps its closing character.
+/// `'` does not end one, since a query value can hold it as written. With `ends_json_escape` these
+/// are the printed-URL rule's value ends, so this pass never masks past where that rule stops.
 bool ends_query_value(char c) noexcept {
-  return std::string_view("&# \t\n\r\f\v<>\"").find(c) != std::string_view::npos;
+  return std::string_view("&# \t\n\r\f\v<>\"`").find(c) != std::string_view::npos;
+}
+
+/// Whether a JSON escape of `&`, `<` or `>` (`\u0026`, `\u003c`, `\u003e`, hex in either case)
+/// starts at `text[at]`: how an encoder escaping HTML-significant characters writes the character
+/// that would end a query value, so the value ends there too.
+bool ends_json_escape(std::string_view text, std::size_t at) {
+  return printed_json_escape_at(text, at, {"0026", "003c", "003e"});
 }
 
 /// `text` with the value of every credential `names` lists hidden where it is spelled as a query
@@ -799,7 +808,7 @@ std::string redact_query_credentials(std::string_view text, const std::vector<st
       }
       value += equals_length;
       auto stop = value;
-      while (stop < text.size() && !ends_query_value(text[stop])) {
+      while (stop < text.size() && !ends_query_value(text[stop]) && !ends_json_escape(text, stop)) {
         ++stop;
       }
       redacted += text.substr(done, value - done);
@@ -820,19 +829,19 @@ std::string redact_query_credentials(std::string_view text, const std::vector<st
 /// the name with other escapes is hidden too. Every other parameter's value, the path and the fragment
 /// are read for a credential nested in them as `redact_query_credentials` reads text, since a server
 /// can echo a whole encoded URL in any of them (a redirect's `return_to`, `/r/%3Fapi_key%3D...`).
-std::string loggable_url(const ClientConfig &config, std::string_view url, const QueryParams &extra = {}) {
+///
+/// The printed-URL rule (`printed_url.hpp`) runs around that: its user info pass first, so no query
+/// pattern below can swallow the `@` that ends a password (`//u&api_key=p@host`), and its query pass
+/// last, which also masks the common credential names whatever the API.
+std::string loggable_url(const ClientConfig &config, std::string_view printed, const QueryParams &extra = {}) {
   const auto names = query_credential_names(config, extra);
+  // The user info pass masks from the slashes to the last `@` before the query, a password holding
+  // `/` or `#`, or an `@` in the path, included: printing too little is the safe failure.
+  const std::string masked = redact_printed_userinfo(printed);
+  const std::string_view url = masked;
   const auto question = url.find('?');
   const std::string_view head = url.substr(0, question);
   std::string logged(head);
-  const std::string scheme = scheme_of(head);
-  if (!scheme.empty() && head.substr(scheme.size() + 1, 2) == "//") {
-    const auto authority = scheme.size() + 3;
-    const auto at = head.substr(0, head.find_first_of("/#", authority)).rfind('@');
-    if (at != std::string_view::npos && at >= authority) {
-      logged = std::string(head.substr(0, authority)) + std::string(kRedacted) + std::string(head.substr(at));
-    }
-  }
   // The head is everything before the first literal `?`: the path, and the fragment too when there is
   // no query. It holds no top-level parameter, but a separator in it can open a nested one.
   logged = redact_query_credentials(logged, names);
@@ -864,7 +873,7 @@ std::string loggable_url(const ClientConfig &config, std::string_view url, const
     query.remove_prefix(amp + 1);
   }
   logged += redact_query_credentials(fragment, names);
-  return logged;
+  return redact_printed_query(logged, names);
 }
 
 /// `headers` as a debug line shows them: one `Name: value` per line, each starting with a line break,
@@ -1011,7 +1020,15 @@ std::string loggable_body(const Headers &headers, std::string_view body, const s
 /// user info of the attempt's URL, each as written and decoded. Finally every query credential the
 /// text spells, as `redact_query_credentials` finds one, is hidden whatever its value. Our own request
 /// line is already shown this way, so it is never passed through here.
-std::string clean_text(const ClientConfig &config, const Plan &plan, std::string_view text) {
+///
+/// The printed-URL rule (`printed_url.hpp`) brackets all of it: its user info pass over the whole text
+/// first, which also reaches a scheme-relative or JSON-escaped URL (`\/\/user:pass@host`) the `://`
+/// search never finds, and before any query pattern could swallow the `@` ending a password; its query
+/// pass last, for the common credential names whatever the API. `cut` says the text ends in a body
+/// cut short, so a final URL run that lost its `@` there is masked whole (`redact_printed_userinfo`).
+std::string clean_text(const ClientConfig &config, const Plan &plan, std::string_view raw, bool cut = false) {
+  const std::string masked = redact_printed_userinfo(raw, cut);
+  const std::string_view text = masked;
   std::string cleaned;
   std::size_t done = 0;
   for (auto marker = text.find("://"); marker != std::string_view::npos; marker = text.find("://", done)) {
@@ -1072,7 +1089,8 @@ std::string clean_text(const ClientConfig &config, const Plan &plan, std::string
   // Last, a credential spelled as a query parameter anywhere in the text: a relative `Location`, a
   // `Link`, or a URL nested encoded in another value, which can carry a token the server minted and
   // so is in none of the lists above.
-  return redact_query_credentials(cleaned, query_credential_names(config, plan.auth_query));
+  const auto names = query_credential_names(config, plan.auth_query);
+  return redact_printed_query(redact_query_credentials(cleaned, names), names);
 }
 
 /// What one attempt logs: its outcome, at `kInfo` when it succeeds, `kWarn` when it is retried and
@@ -1105,8 +1123,11 @@ public:
       const std::string payload = body != nullptr
                                       ? loggable_body(headers, *body, query_credential_names(config_, plan_.auth_query))
                                       : std::string();
-      emit(LogLevel::kDebug,
-           "response " + line_ + ": " + std::to_string(status) + clean(loggable_headers(config_, headers) + payload));
+      // An error body is read only to `kMaxErrorBody`, or to where its deadline or connection ended it,
+      // so it may be cut short anywhere, a URL's password included; it is the end of the message.
+      const bool cut = body != nullptr && !is_success(status);
+      emit(LogLevel::kDebug, "response " + line_ + ": " + std::to_string(status) +
+                                 clean(loggable_headers(config_, headers) + payload, cut));
     }
   }
 
@@ -1173,8 +1194,8 @@ private:
   /// (`MockTransport` quotes the URL), on any hop of the attempt, so the message is cleaned first.
   std::string failure(const std::exception &error) const { return clean(error.what()) + " after " + elapsed(); }
 
-  /// `text` cleaned of the attempt's credentials, as `clean_text` cleans it.
-  std::string clean(std::string_view text) const { return clean_text(config_, plan_, text); }
+  /// `text` cleaned of the attempt's credentials, as `clean_text` cleans it, `cut` passed on.
+  std::string clean(std::string_view text, bool cut = false) const { return clean_text(config_, plan_, text, cut); }
 
   /// `, retry N` for a retried attempt; nothing for the first.
   std::string retry_note() const { return retry_ > 0 ? ", retry " + std::to_string(retry_) : std::string(); }
@@ -1322,7 +1343,9 @@ Plan planned(const ClientConfig &config, PreparedRequest request, const RequestO
   try {
     return make_plan(config, std::move(request), options);
   } catch (const std::exception &error) {
-    AttemptLog::deliver_error(config, line + ": " + error.what());
+    // The refusal's text can quote the base URL or the link it would follow, user info and all.
+    AttemptLog::deliver_error(config,
+                              line + ": " + redact_printed_text(error.what(), query_credential_names(config, {})));
     throw;
   }
 }

@@ -13,7 +13,7 @@ SCALAR_GALAXY_DLL_WARNINGS_BEGIN
 namespace scalar_galaxy {
 
 /// This SDK's version, as released. Every release rewrites it.
-inline constexpr std::string_view kVersion = "0.1.0"; // x-release-please-version
+inline constexpr std::string_view kVersion = "0.2.0"; // x-release-please-version
 
 } // namespace scalar_galaxy
 SCALAR_GALAXY_DLL_WARNINGS_END

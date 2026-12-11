@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "detail/printed_url.hpp"
 #include "scalar_galaxy/core/errors.hpp"
 
 namespace scalar_galaxy {
@@ -410,7 +411,9 @@ private:
       return;
     }
     std::string message = "request failed: ";
-    message += error_[0] != '\0' ? scrubbed(error_.data()) : curl_easy_strerror(result_);
+    // libcurl's own message can quote the URL it was given, user info and all, so it is masked by the
+    // printed-URL rule after the proxy URL is scrubbed from it.
+    message += error_[0] != '\0' ? detail::redact_printed_text(scrubbed(error_.data())) : curl_easy_strerror(result_);
     if (result_ == CURLE_OPERATION_TIMEDOUT) {
       throw TimeoutError(message);
     }

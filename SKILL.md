@@ -9,10 +9,16 @@ Generated C++ client for Scalar Galaxy API, published as `scalar_galaxy`. Use th
 
 ## Install
 
-Add a checkout of the SDK to your CMake project. It needs a C++20 compiler and CMake 3.20 or newer, and finds nlohmann/json 3.11 and libcurl on the system:
+Add the SDK to your CMake project with `FetchContent`. It needs a C++20 compiler and CMake 3.20 or newer, and finds nlohmann/json 3.11 and libcurl on the system:
 
 ```cmake
-add_subdirectory(third_party/scalar_galaxy)
+include(FetchContent)
+FetchContent_Declare(
+  scalar_galaxy
+  GIT_REPOSITORY https://github.com/scalar/galaxy-cpp.git
+  GIT_TAG main
+)
+FetchContent_MakeAvailable(scalar_galaxy)
 
 target_link_libraries(my_app PRIVATE scalar_galaxy::scalar_galaxy)
 ```
