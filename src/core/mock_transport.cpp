@@ -8,6 +8,7 @@
 #include <utility>
 #include <variant>
 
+#include "detail/printed_url.hpp"
 #include "scalar_galaxy/core/errors.hpp"
 
 namespace scalar_galaxy {
@@ -76,8 +77,9 @@ HttpResponse MockTransport::send(const HttpRequest &request) {
     const std::lock_guard lock(state_->mutex);
     state_->requests.push_back(recorded);
     if (state_->queue.empty()) {
+      // The client rethrows this as it is, so the URL is printed masked: user info and query credentials.
       throw Error("MockTransport has no response queued for " + std::string(method_name(request.method)) + " " +
-                  request.url);
+                  detail::redact_printed_text(request.url));
     }
     next = std::move(state_->queue.front());
     state_->queue.pop_front();
